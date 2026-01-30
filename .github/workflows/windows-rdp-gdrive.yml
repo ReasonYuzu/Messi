@@ -1,0 +1,81 @@
+name: Windows RDP + Google Drive (Auto Sync)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+    - name: Enable RDP
+      shell: powershell
+      run: |
+        Set-ItemProperty `
+          -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" `
+          -Name "fDenyTSConnections" `
+          -Value 0
+        Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+    - name: Create RDP user
+      shell: powershell
+      run: |
+        net user rdpuser "P@ssw0rd!" /add
+        net localgroup administrators rdpuser /add
+
+    - name: Install Tailscale
+      shell: powershell
+      run: |
+        Invoke-WebRequest `
+          https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe `
+          -OutFile tailscale.exe
+        Start-Process tailscale.exe -ArgumentList "/quiet" -Wait
+
+    - name: Authenticate Tailscale
+      shell: powershell
+      env:
+        TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+      run: |
+        & "C:\Program Files\Tailscale\tailscale.exe" up --authkey=$env:TAILSCALE_AUTHKEY
+
+    - name: Install rclone
+      shell: powershell
+      run: |
+        Invoke-WebRequest https://downloads.rclone.org/rclone-current-windows-amd64.zip -OutFile rclone.zip
+        Expand-Archive rclone.zip -DestinationPath C:\rclone
+        Copy-Item C:\rclone\rclone-*\rclone.exe C:\Windows\System32\rclone.exe
+
+    - name: Configure Google Drive
+      shell: powershell
+      env:
+        RCLONE_CONFIG: ${{ secrets.RCLONE_CONFIG }}
+      run: |
+        New-Item -ItemType Directory -Path "$env:USERPROFILE\.config\rclone" -Force
+        Set-Content `
+          -Path "$env:USERPROFILE\.config\rclone\rclone.conf" `
+          -Value $env:RCLONE_CONFIG
+
+    - name: Mount Google Drive (G:)
+      shell: powershell
+      run: |
+        New-Item -ItemType Directory -Path G:\ -Force
+        Start-Process rclone `
+          -ArgumentList "mount gdrive: G: --vfs-cache-mode writes" `
+          -NoNewWindow
+
+    - name: Auto-sync Google Drive every 5 minutes
+      shell: powershell
+      run: |
+        Start-Job -ScriptBlock {
+          while ($true) {
+            rclone sync G:\ gdrive: --quiet
+            Start-Sleep -Seconds 300
+          }
+        }
+
+    - name: Keep RDP alive (6 hours)
+      shell: powershell
+      run: |
+        Write-Host "RDP READY — WORK ONLY INSIDE G:\"
+        Start-Sleep -Seconds 21600
